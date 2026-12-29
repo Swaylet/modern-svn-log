@@ -25,6 +25,7 @@ val localIdeaDir = providers.gradleProperty("localIdeaPath")
 val useLocalIdea = providers.gradleProperty("useLocalIdea").orElse("true").get().toBoolean() && localIdeaDir.isDirectory
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     intellijPlatform {
         if (useLocalIdea) {
             local(localIdeaDir)
@@ -44,12 +45,12 @@ intellijPlatform {
             <p>A modern, Git-Log-style Subversion (SVN) history viewer for JetBrains IDEs.</p>
             <h3>Key Features</h3>
             <ul>
-                <li><b>Modern Filter Bar</b>: Instant local-cached filtering by text, revision number, regular expression, match case, branch/URL, multi-select authors, date range, and path.</li>
-                <li><b>Visual Timeline &amp; Badges</b>: Clean timeline graph with distinct merge and tag badges plus live search-match highlighting.</li>
-                <li><b>Multi-Module Auto-Discovery</b>: Automatically finds single-module and deeply nested multi-module <code>.svn</code> working copies.</li>
-                <li><b>Compact File Tree &amp; Native Diff</b>: Toggle between compact folder tree and flat list; inspect single files, full commits, or compare any two revisions in the native IntelliJ Diff viewer.</li>
-                <li><b>Precise File History &amp; Multi-Tab</b>: Open complete server-side history for any file or directory via context menu and keep multiple independent log tabs.</li>
-                <li><b>Bilingual UI</b>: Automatically adapts to English and Simplified Chinese.</li>
+                <li><b>Modern Filter Bar</b>: Instant local-cached filtering by commit message, revision number, regular expression, match case, SVN module, branch/URL, multi-select authors, date range, and sub-path.</li>
+                <li><b>Visual Timeline &amp; Structural Badges</b>: Clean timeline graph with accurate <code>Branch</code>, <code>Merge</code>, and <code>Tag</code> badges derived strictly from SVN metadata, plus live search-match highlighting.</li>
+                <li><b>Multi-Module Auto-Discovery &amp; Fast Search</b>: Automatically discovers single-module and deeply nested multi-module <code>.svn</code> working copies with instant multi-keyword search for modules and branches.</li>
+                <li><b>Compact File Tree &amp; Native Diff</b>: Toggle between compact folder tree and flat list; inspect single files, full commits, cross-branch local comparisons, or compare any two revisions in the native IntelliJ Diff viewer.</li>
+                <li><b>Precise File History &amp; Multi-Tab</b>: Open complete server-side history (with peg revision support) for any file or directory via context menu and keep multiple independent log tabs.</li>
+                <li><b>Bilingual UI</b>: Automatically adapts to English and Simplified Chinese, with custom Light &amp; Dark icons.</li>
             </ul>
             <p><i>Requires a command-line <code>svn</code> client installed on your system (e.g. TortoiseSVN with command line client tools, Homebrew subversion, or system package).</i></p>
         """.trimIndent()
@@ -57,10 +58,10 @@ intellijPlatform {
             <h3>1.0.0</h3>
             <ul>
                 <li>Initial JetBrains Marketplace release supporting IntelliJ Platform 2024.3+.</li>
-                <li>Added modern SVN Log tool window with timeline graph, merge/tag badges, and search highlighting.</li>
-                <li>Added instant local-cached filtering by text/regex/revision, branch, author, date, and path.</li>
-                <li>Added compact changed-files tree view, Compare Two Revisions (svn diff --summarize), and precise single-file history.</li>
-                <li>Added English and Simplified Chinese localization and light/dark plugin icons.</li>
+                <li>Modern SVN Log tool window with visual timeline graph, metadata-driven Branch/Merge/Tag badges, and live search highlighting.</li>
+                <li>Instant local-cached filtering by commit message, revision, regex, SVN module, searchable branch/URL switcher, authors, date range, and sub-path.</li>
+                <li>Compact changed-files tree view, full-row click/context menu, cross-branch local working copy diff, Compare Two Revisions (svn diff --summarize), and precise peg-revision file history.</li>
+                <li>English and Simplified Chinese localization with custom Light &amp; Dark icons.</li>
             </ul>
         """.trimIndent()
         ideaVersion {
@@ -76,11 +77,7 @@ intellijPlatform {
 
     pluginVerification {
         ides {
-            if (useLocalIdea) {
-                local(localIdeaDir)
-            } else {
-                recommended()
-            }
+            current()
         }
     }
 
@@ -95,7 +92,7 @@ afterEvaluate {
     tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
         compilerOptions {
             jvmTarget.set(JvmTarget.JVM_21)
-            freeCompilerArgs.add("-Xjvm-default=all")
+            freeCompilerArgs.add("-jvm-default=no-compatibility")
         }
     }
 }

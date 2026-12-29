@@ -24,7 +24,7 @@ class SvnLogSettings : PersistentStateComponent<SvnLogSettings.State> {
         var autoLoadOnScroll: Boolean = true,
         var colRevisionWidth: Int = 78,
         var colAuthorWidth: Int = 118,
-        var colDateWidth: Int = 136,
+        var colDateWidth: Int = 156,
         var lastWorkingCopyByProject: MutableMap<String, String> = mutableMapOf()
     )
 

@@ -9,13 +9,13 @@ A modern, Git-Log-style Subversion (SVN) history viewer for JetBrains IDEs (Inte
 
 ## Features
 
-- **Modern Single-Row Filter Bar**: Instant filtering by text, revision number, regular expression (`.*`), match case (`Cc`), branch/repository URL, multi-select authors, date presets/custom range, and module/sub-path.
-- **Visual Timeline & Commit Badges**: Crisp timeline graph rail with distinct indicators and badges for regular commits, branch merges, and tags, plus live search-match highlighting.
-- **Local Incremental Disk Cache**: Compressed `.json.gz` local cache for instant startup and millisecond-level client-side filtering; incremental refresh fetches only new revisions, with smooth infinite scroll / Load More for older history.
+- **Modern Single-Row Filter Bar**: Instant filtering by commit message, revision number, regular expression (`.*`), match case (`Cc`), SVN module, searchable branch/repository URL, multi-select authors, date presets/custom range, and sub-path.
+- **Visual Timeline & Metadata-Driven Badges**: Crisp timeline graph rail with `Branch`, `Merge`, and `Tag` badges derived strictly from SVN structural metadata (`copyfrom-path` and `prop-mods`), plus live search-match highlighting.
+- **Local Incremental Disk Cache**: Compressed `.json.gz` local cache for instant startup and millisecond-level client-side filtering; bounded incremental refresh fetches new revisions safely, with direction-aware infinite scroll / Load More for older history.
 - **Multi-Module Nested Working Copy Discovery**: Automatically detects single-module roots, branch parent directories, and deeply nested multi-module `.svn` working copies.
-- **Compact Changed-Files Tree & Native Diff**: Switch between compact folder tree (auto-collapsing single-child directories) and prefix-stripped flat list; double-click any file or press `Ctrl+D` to open JetBrains' native Diff viewer (with UTF-8 / GBK auto-detection).
-- **Compare Any Two Revisions**: Select any two commits (`Ctrl+Click`) to compute exact net file differences (`svn diff --summarize`) and inspect every changed file in the native multi-file Diff viewer.
-- **Precise Single-File / Subdirectory History**: Right-click any file or directory in the Project View, Editor, or Changed Files pane to fetch its complete server-side history.
+- **Compact Changed-Files Tree & Native Diff**: Switch between compact folder tree (auto-collapsing single-child directories) and prefix-stripped flat list; double-click any file or press `Ctrl+D` to open JetBrains' native Diff viewer (with strict UTF-8 / GBK fallback and peg-revision tracking).
+- **Compare Any Two Revisions**: Select any two commits (`Ctrl+Click`) to compute exact net file differences (`svn diff --summarize`) across branches and inspect every changed file in the native multi-file Diff viewer.
+- **Precise Single-File / Subdirectory History**: Right-click any file or directory in the Project View, Editor, or Changed Files pane (including deleted files) to fetch its complete server-side history.
 - **Multi-Tab & Bilingual UI**: Open multiple independent log tabs (`+`), remember last opened working copy per project, and switch seamlessly between English and Simplified Chinese based on IDE language.
 
 ## Requirements
@@ -25,8 +25,15 @@ A modern, Git-Log-style Subversion (SVN) history viewer for JetBrains IDEs (Inte
 
 ## Building from Source
 
+- Building against the baseline target **IntelliJ IDEA 2024.3.5** (`-PuseLocalIdea=false`, used by CI) requires **JDK 21**.
+- Building against a locally installed **IntelliJ IDEA 2026.x** (`-PuseLocalIdea=true`) requires **JDK 25** (you can point `JAVA_HOME` to the IDE's bundled `jbr`).
+
 ```bash
-./gradlew buildPlugin
+# Baseline 2024.3.5 build + verification (requires JDK 21):
+./gradlew test buildPlugin verifyPlugin -PuseLocalIdea=false
+
+# Fast local build against an installed IDE:
+./gradlew test buildPlugin -PlocalIdeaPath="/path/to/IntelliJ IDEA"
 ```
 
 The installable plugin archive will be created in `build/distributions/modern-svn-log-<version>.zip`.

@@ -86,15 +86,13 @@ object SvnWorkingCopyDetector {
         ) to relPath
     }
 
-    private fun findNearestWorkingCopyDir(startDir: File): File? {
+    internal fun findNearestWorkingCopyDir(startDir: File): File? {
         var current: File? = startDir
-        var steps = 0
-        while (current != null && steps < 10) {
+        while (current != null) {
             if (File(current, ".svn").isDirectory) {
                 return current
             }
             current = current.parentFile
-            steps++
         }
         return null
     }

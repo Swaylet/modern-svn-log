@@ -16,13 +16,18 @@ import java.util.zip.GZIPOutputStream
 
 object SvnLogCache {
 
+    private const val CURRENT_SCHEMA_VERSION = 4
+
     data class CachedRepoLog(
         val targetUrl: String = "",
         val repoRoot: String = "",
         val highestRevision: Long = 0L,
         val lowestRevision: Long = Long.MAX_VALUE,
         val reachedBeginning: Boolean = false,
-        val commits: List<SvnCommit> = emptyList()
+        val commits: List<SvnCommit> = emptyList(),
+        // Default MUST be 0 (not CURRENT_SCHEMA_VERSION) so Gson's no-arg constructor
+        // does not accidentally stamp legacy cache files as already migrated.
+        val schemaVersion: Int = 0
     )
 
     private val gson = Gson()
@@ -49,7 +54,8 @@ object SvnLogCache {
         return try {
             GZIPInputStream(file.inputStream().buffered()).use { gzis ->
                 InputStreamReader(gzis, StandardCharsets.UTF_8).use { reader ->
-                    gson.fromJson(reader, CachedRepoLog::class.java)
+                    val loaded = gson.fromJson(reader, CachedRepoLog::class.java)
+                    if (loaded == null || loaded.schemaVersion != CURRENT_SCHEMA_VERSION) null else loaded
                 }
             }
         } catch (_: Exception) {
@@ -61,11 +67,16 @@ object SvnLogCache {
         if (!SvnLogSettings.getInstance().state.enableDiskCache) return
         if (data.targetUrl.isBlank()) return
         try {
-            val target = cacheFile(data.targetUrl)
+            val stamped = if (data.schemaVersion == CURRENT_SCHEMA_VERSION) {
+                data
+            } else {
+                data.copy(schemaVersion = CURRENT_SCHEMA_VERSION)
+            }
+            val target = cacheFile(stamped.targetUrl)
             val tmp = File(target.parentFile, "${target.name}.tmp")
             GZIPOutputStream(tmp.outputStream().buffered()).use { gzos ->
                 OutputStreamWriter(gzos, StandardCharsets.UTF_8).use { writer ->
-                    gson.toJson(data, writer)
+                    gson.toJson(stamped, writer)
                 }
             }
             Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)

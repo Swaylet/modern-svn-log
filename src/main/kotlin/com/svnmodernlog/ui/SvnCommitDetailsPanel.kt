@@ -13,13 +13,11 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.ui.ColoredTreeCellRenderer
 import com.intellij.ui.JBColor
-import com.intellij.ui.OnePixelSplitter
 import com.intellij.ui.SearchTextField
 import com.intellij.ui.SimpleTextAttributes
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBList
 import com.intellij.ui.components.JBScrollPane
-import com.intellij.ui.components.JBTextArea
 import com.intellij.ui.treeStructure.Tree
 import com.intellij.util.ui.JBFont
 import com.intellij.util.ui.JBUI
@@ -29,6 +27,7 @@ import com.svnmodernlog.model.SvnChangedPath
 import com.svnmodernlog.model.SvnCommit
 import com.svnmodernlog.model.SvnWorkingCopy
 import com.svnmodernlog.settings.SvnLogSettings
+import com.svnmodernlog.util.SvnCodec
 import java.awt.*
 import java.awt.datatransfer.StringSelection
 import java.awt.event.KeyAdapter
@@ -40,12 +39,13 @@ import javax.swing.event.DocumentEvent
 import javax.swing.event.DocumentListener
 import javax.swing.tree.DefaultMutableTreeNode
 import javax.swing.tree.DefaultTreeModel
+import javax.swing.tree.TreePath
 import javax.swing.tree.TreeSelectionModel
 
 class SvnCommitDetailsPanel(
     private val project: Project,
     private val onFilterByPath: (String) -> Unit,
-    private val onOpenPreciseFileHistory: (String) -> Unit,
+    private val onOpenPreciseFileHistory: (repoRelativePath: String, pegRevision: Long) -> Unit,
     private val onCompareTwoCommits: (SvnCommit, SvnCommit) -> Unit,
     private val onStatusNotice: (String) -> Unit
 ) : JPanel(BorderLayout()) {
@@ -53,6 +53,7 @@ class SvnCommitDetailsPanel(
     private var selectedCommits: List<SvnCommit> = emptyList()
     private var displayedPaths: List<Pair<SvnCommit, SvnChangedPath>> = emptyList()
     private var currentRepoRoot: String = ""
+    private var currentActiveBranchUrl: String = ""
     private var currentWorkingCopy: SvnWorkingCopy? = null
     private var showAsTree: Boolean = SvnLogSettings.getInstance().state.showFilesAsTree
 
@@ -61,7 +62,6 @@ class SvnCommitDetailsPanel(
     }
 
     private val treeToggleBtn = FlatHoverButton(
-        text = null,
         icon = AllIcons.Actions.ShowAsTree,
         tooltip = message("details.btn.tree.on.tooltip")
     ) {
@@ -72,7 +72,6 @@ class SvnCommitDetailsPanel(
     }
 
     private val copyListBtn = FlatHoverButton(
-        text = null,
         icon = AllIcons.Actions.Copy,
         tooltip = message("details.btn.copy.list.tooltip")
     ) {
@@ -80,7 +79,6 @@ class SvnCommitDetailsPanel(
     }
 
     private val diffAllBtn = FlatHoverButton(
-        text = message("details.btn.diff.all"),
         icon = AllIcons.Actions.Diff,
         tooltip = message("details.btn.diff.all.tooltip")
     ) {
@@ -98,9 +96,34 @@ class SvnCommitDetailsPanel(
         isVisible = false
     }
 
-    private val fileListModel = DefaultListModel<Pair<SvnCommit, SvnChangedPath>>()
+    private val fileListModel = object : AbstractListModel<Pair<SvnCommit, SvnChangedPath>>() {
+        private var items: List<Pair<SvnCommit, SvnChangedPath>> = emptyList()
+
+        override fun getSize(): Int = items.size
+        override fun getElementAt(index: Int): Pair<SvnCommit, SvnChangedPath> = items[index]
+
+        fun replaceAll(newItems: List<Pair<SvnCommit, SvnChangedPath>>) {
+            val oldSize = items.size
+            val newSize = newItems.size
+            items = newItems
+            when {
+                oldSize == 0 && newSize > 0 -> fireIntervalAdded(this, 0, newSize - 1)
+                oldSize > 0 && newSize == 0 -> fireIntervalRemoved(this, 0, oldSize - 1)
+                oldSize > newSize -> {
+                    fireIntervalRemoved(this, newSize, oldSize - 1)
+                    if (newSize > 0) fireContentsChanged(this, 0, newSize - 1)
+                }
+                newSize > oldSize -> {
+                    fireIntervalAdded(this, oldSize, newSize - 1)
+                    if (oldSize > 0) fireContentsChanged(this, 0, oldSize - 1)
+                }
+                newSize > 0 -> fireContentsChanged(this, 0, newSize - 1)
+            }
+        }
+    }
     private val fileList = JBList(fileListModel).apply {
         selectionMode = ListSelectionModel.SINGLE_SELECTION
+        fixedCellHeight = JBUI.scale(24)
         emptyText.text = message("details.files.empty")
         cellRenderer = ChangedPathListRenderer()
     }
@@ -119,21 +142,6 @@ class SvnCommitDetailsPanel(
     private val viewCards = JPanel(cardLayout).apply {
         add(JBScrollPane(fileList).apply { border = JBUI.Borders.empty() }, CARD_FLAT)
         add(JBScrollPane(fileTree).apply { border = JBUI.Borders.empty() }, CARD_TREE)
-    }
-
-    private val metaHeaderLabel = JBLabel(" ").apply {
-        font = JBFont.small()
-        foreground = JBColor.GRAY
-        border = JBUI.Borders.empty(6, 10, 4, 10)
-    }
-
-    private val messageArea = JBTextArea().apply {
-        isEditable = false
-        lineWrap = true
-        wrapStyleWord = true
-        font = JBFont.regular()
-        border = JBUI.Borders.empty(4, 10, 10, 10)
-        background = JBColor.namedColor("EditorPane.background", UIManager.getColor("Panel.background"))
     }
 
     init {
@@ -163,21 +171,8 @@ class SvnCommitDetailsPanel(
             })
         }
 
-        val filesPanel = JPanel(BorderLayout()).apply {
-            add(filesNorth, BorderLayout.NORTH)
-            add(viewCards, BorderLayout.CENTER)
-        }
-
-        val detailsPanel = JPanel(BorderLayout()).apply {
-            add(metaHeaderLabel, BorderLayout.NORTH)
-            add(JBScrollPane(messageArea).apply { border = JBUI.Borders.empty() }, BorderLayout.CENTER)
-        }
-
-        val splitter = OnePixelSplitter(true, 0.64f).apply {
-            firstComponent = filesPanel
-            secondComponent = detailsPanel
-        }
-        add(splitter, BorderLayout.CENTER)
+        add(filesNorth, BorderLayout.NORTH)
+        add(viewCards, BorderLayout.CENTER)
 
         fileSearchField.addDocumentListener(object : DocumentListener {
             override fun insertUpdate(e: DocumentEvent?) = rebuildFilesView()
@@ -204,14 +199,15 @@ class SvnCommitDetailsPanel(
             }
         })
 
-        // Tree interactions
+        // Tree interactions (full-row hit detection so clicking blank area on the same row works!)
         fileTree.addMouseListener(object : MouseAdapter() {
             override fun mouseClicked(e: MouseEvent) {
                 if (e.clickCount == 2 && SwingUtilities.isLeftMouseButton(e)) {
-                    val item = getSelectedTreeFile()
-                    if (item != null) {
-                        SvnDiffHelper.showSingleFileDiff(project, item.first, item.second, currentRepoRoot, currentWorkingCopy)
-                    }
+                    val path = getTreePathForFullRow(e.y) ?: return
+                    fileTree.selectionPath = path
+                    val node = path.lastPathComponent as? DefaultMutableTreeNode ?: return
+                    val data = node.userObject as? FileNodeData ?: return
+                    SvnDiffHelper.showSingleFileDiff(project, data.commit, data.changedPath, currentRepoRoot, currentWorkingCopy)
                 }
             }
             override fun mousePressed(e: MouseEvent) = maybeShowTreePopup(e)
@@ -232,20 +228,24 @@ class SvnCommitDetailsPanel(
         copyListBtn.isEnabled = false
     }
 
-    fun showCommits(commits: List<SvnCommit>, repoRoot: String, workingCopy: SvnWorkingCopy?) {
+    fun showCommits(
+        commits: List<SvnCommit>,
+        repoRoot: String,
+        workingCopy: SvnWorkingCopy?,
+        activeBranchUrl: String = ""
+    ) {
         selectedCommits = commits
         currentRepoRoot = repoRoot
+        currentActiveBranchUrl = activeBranchUrl
         currentWorkingCopy = workingCopy
 
         if (commits.isEmpty()) {
             displayedPaths = emptyList()
             filesHeaderLabel.text = message("details.files.title")
-            diffAllBtn.setLabelText(message("details.btn.diff.all"))
+            diffAllBtn.toolTipText = message("details.btn.diff.all.tooltip")
             diffAllBtn.isEnabled = false
             copyListBtn.isEnabled = false
             fileSearchField.isVisible = false
-            metaHeaderLabel.text = message("details.meta.none")
-            messageArea.text = ""
             rebuildFilesView()
             return
         }
@@ -253,11 +253,9 @@ class SvnCommitDetailsPanel(
         if (commits.size == 1) {
             val c = commits.first()
             displayedPaths = c.changedPaths.map { c to it }
-            filesHeaderLabel.text = message("details.files.count", displayedPaths.size)
-            diffAllBtn.setLabelText(message("details.btn.diff.all"))
+            filesHeaderLabel.text = message("details.files.count", displayedPaths.size.toString())
+            diffAllBtn.toolTipText = message("details.btn.diff.all.tooltip")
             diffAllBtn.isEnabled = c.changedPaths.any { it.kind != "dir" }
-            metaHeaderLabel.text = "r${c.revision}  \u00b7  ${c.author}  \u00b7  ${c.formattedFullDate()}"
-            messageArea.text = c.message.trim().ifEmpty { message("table.no.message") }
         } else {
             val sortedNewest = commits.sortedByDescending { it.revision }
             val uniqueMap = LinkedHashMap<String, Pair<SvnCommit, SvnChangedPath>>()
@@ -269,18 +267,13 @@ class SvnCommitDetailsPanel(
                 }
             }
             displayedPaths = uniqueMap.values.toList()
-            filesHeaderLabel.text = message("details.files.multi.count", commits.size, displayedPaths.size)
+            filesHeaderLabel.text = message("details.files.multi.count", commits.size.toString(), displayedPaths.size.toString())
             if (commits.size == 2) {
-                diffAllBtn.setLabelText(message("details.btn.compare.two"))
+                diffAllBtn.toolTipText = message("details.btn.compare.two.tooltip")
                 diffAllBtn.isEnabled = true
             } else {
-                diffAllBtn.setLabelText(message("details.btn.diff.all"))
+                diffAllBtn.toolTipText = message("details.btn.diff.all.tooltip")
                 diffAllBtn.isEnabled = displayedPaths.any { it.second.kind != "dir" }
-            }
-            val revRange = "r${sortedNewest.last().revision} ~ r${sortedNewest.first().revision}"
-            metaHeaderLabel.text = message("details.meta.multi", commits.size, revRange)
-            messageArea.text = sortedNewest.joinToString("\n\n") { c ->
-                "r${c.revision} \u00b7 ${c.author} \u00b7 ${c.formattedDate()}\n${c.firstLineMessage}"
             }
         }
 
@@ -289,7 +282,6 @@ class SvnCommitDetailsPanel(
         if (!fileSearchField.isVisible && fileSearchField.text.isNotEmpty()) {
             fileSearchField.text = ""
         }
-        messageArea.caretPosition = 0
         rebuildFilesView()
     }
 
@@ -300,10 +292,25 @@ class SvnCommitDetailsPanel(
     }
 
     private fun stripWorkingCopyPrefix(repoPath: String): String {
+        val cleanRoot = SvnCodec.decodePercent(currentRepoRoot.trimEnd('/'))
+        val cleanBranchUrl = SvnCodec.decodePercent(currentActiveBranchUrl.trimEnd('/'))
+        if (cleanRoot.isNotBlank() && cleanBranchUrl.startsWith(cleanRoot)) {
+            val branchPrefix = cleanBranchUrl.removePrefix(cleanRoot).trimEnd('/')
+            if (branchPrefix.isNotEmpty()) {
+                if (repoPath == branchPrefix) return ""
+                if (repoPath.startsWith("$branchPrefix/")) return repoPath.removePrefix("$branchPrefix/")
+            }
+        }
         val prefix = currentWorkingCopy?.repoRelativePrefix?.trimEnd('/').orEmpty()
         if (prefix.isNotEmpty()) {
             if (repoPath == prefix) return ""
             if (repoPath.startsWith("$prefix/")) return repoPath.removePrefix("$prefix/")
+            val moduleName = prefix.substringAfterLast('/')
+            if (moduleName.isNotEmpty()) {
+                val marker = "/$moduleName/"
+                val idx = repoPath.indexOf(marker)
+                if (idx >= 0) return repoPath.substring(idx + marker.length)
+            }
         }
         return repoPath.trimStart('/')
     }
@@ -316,10 +323,10 @@ class SvnCommitDetailsPanel(
             displayedPaths.filter { (_, cp) -> cp.path.lowercase().contains(kw) }
         }
 
-        // Rebuild flat list
-        fileListModel.clear()
-        for (item in filtered) {
-            fileListModel.addElement(item)
+        if (!showAsTree) {
+            fileListModel.replaceAll(filtered)
+            cardLayout.show(viewCards, CARD_FLAT)
+            return
         }
 
         // Rebuild compact directory tree
@@ -349,8 +356,8 @@ class SvnCommitDetailsPanel(
             compactSingleChildFolders(treeRoot)
         }
         treeModel.reload()
-        expandAllTreeNodes()
-        cardLayout.show(viewCards, if (showAsTree) CARD_TREE else CARD_FLAT)
+        expandTreeNodesBounded(filtered.size)
+        cardLayout.show(viewCards, CARD_TREE)
     }
 
     /**
@@ -379,11 +386,19 @@ class SvnCommitDetailsPanel(
         }
     }
 
-    private fun expandAllTreeNodes() {
-        var row = 0
-        while (row < fileTree.rowCount) {
-            fileTree.expandRow(row)
-            row++
+    private fun expandTreeNodesBounded(totalItems: Int) {
+        if (totalItems <= 250) {
+            var row = 0
+            while (row < fileTree.rowCount) {
+                fileTree.expandRow(row)
+                row++
+            }
+        } else {
+            // For huge commits (e.g. initial imports), expand only top-level folders so EDT stays instant
+            for (i in 0 until treeRoot.childCount) {
+                val child = treeRoot.getChildAt(i)
+                fileTree.expandPath(TreePath(arrayOf<Any>(treeRoot, child)))
+            }
         }
     }
 
@@ -395,7 +410,7 @@ class SvnCommitDetailsPanel(
             .sorted()
         if (filePaths.isEmpty()) return
         CopyPasteManager.getInstance().setContents(StringSelection(filePaths.joinToString("\n")))
-        onStatusNotice(message("details.copied.files", filePaths.size))
+        onStatusNotice(message("details.copied.files", filePaths.size.toString()))
     }
 
     private fun getSelectedTreeFile(): Pair<SvnCommit, SvnChangedPath>? {
@@ -409,21 +424,69 @@ class SvnCommitDetailsPanel(
         SvnDiffHelper.showSingleFileDiff(project, selected.first, selected.second, currentRepoRoot, currentWorkingCopy)
     }
 
+    private fun getTreePathForFullRow(y: Int): TreePath? {
+        val row = fileTree.getClosestRowForLocation(0, y)
+        if (row < 0) return null
+        val bounds = fileTree.getRowBounds(row) ?: return null
+        return if (y in bounds.y until (bounds.y + bounds.height)) {
+            fileTree.getPathForRow(row)
+        } else {
+            null
+        }
+    }
+
     private fun maybeShowListPopup(e: MouseEvent) {
         if (!e.isPopupTrigger) return
         val idx = fileList.locationToIndex(e.point)
-        if (idx >= 0) fileList.selectedIndex = idx
+        if (idx < 0) return
+        val bounds = fileList.getCellBounds(idx, idx) ?: return
+        if (e.y !in bounds.y until (bounds.y + bounds.height)) return
+        fileList.selectedIndex = idx
         val selected = fileList.selectedValue ?: return
         showFileContextMenu(e, fileList, selected.first, selected.second)
     }
 
     private fun maybeShowTreePopup(e: MouseEvent) {
         if (!e.isPopupTrigger) return
-        val path = fileTree.getPathForLocation(e.x, e.y) ?: return
+        val path = getTreePathForFullRow(e.y) ?: return
         fileTree.selectionPath = path
         val node = path.lastPathComponent as? DefaultMutableTreeNode ?: return
-        val data = node.userObject as? FileNodeData ?: return
-        showFileContextMenu(e, fileTree, data.commit, data.changedPath)
+        when (val data = node.userObject) {
+            is FileNodeData -> showFileContextMenu(e, fileTree, data.commit, data.changedPath)
+            is FolderNodeData -> showFolderContextMenu(e, fileTree, node)
+        }
+    }
+
+    private fun showFolderContextMenu(e: MouseEvent, targetComp: JComponent, folderNode: DefaultMutableTreeNode) {
+        val fullFolderPath = buildFolderFullPath(folderNode)
+        if (fullFolderPath.isBlank()) return
+        val group = DefaultActionGroup().apply {
+            add(object : DumbAwareAction(message("details.menu.filter.path"), null, AllIcons.General.Filter) {
+                override fun actionPerformed(ev: AnActionEvent) {
+                    onFilterByPath(fullFolderPath)
+                }
+            })
+            add(object : DumbAwareAction(message("details.menu.copy.rel.path"), null, AllIcons.Actions.Copy) {
+                override fun actionPerformed(ev: AnActionEvent) {
+                    CopyPasteManager.getInstance().setContents(StringSelection(fullFolderPath))
+                    onStatusNotice(message("details.copied.path", fullFolderPath))
+                }
+            })
+        }
+        val popupMenu = ActionManager.getInstance().createActionPopupMenu("ModernSvnLog.ChangedFiles", group)
+        popupMenu.setTargetComponent(targetComp)
+        popupMenu.component.show(e.component, e.x, e.y)
+    }
+
+    private fun buildFolderFullPath(node: DefaultMutableTreeNode): String {
+        val segments = mutableListOf<String>()
+        var curr: DefaultMutableTreeNode? = node
+        while (curr != null && curr != treeRoot) {
+            val data = curr.userObject
+            if (data is FolderNodeData) segments.add(data.label)
+            curr = curr.parent as? DefaultMutableTreeNode
+        }
+        return segments.asReversed().joinToString("/")
     }
 
     private fun showFileContextMenu(
@@ -432,7 +495,7 @@ class SvnCommitDetailsPanel(
         commit: SvnCommit,
         cp: SvnChangedPath
     ) {
-        val localFile = SvnDiffHelper.resolveLocalFile(cp, currentWorkingCopy)
+        val localFile = SvnDiffHelper.resolveLocalFile(cp, currentWorkingCopy, currentActiveBranchUrl)
         val relPath = stripWorkingCopyPrefix(cp.path)
 
         val group = DefaultActionGroup().apply {
@@ -448,13 +511,13 @@ class SvnCommitDetailsPanel(
             add(object : DumbAwareAction(message("details.menu.compare.local"), null, AllIcons.Actions.DiffWithClipboard) {
                 override fun getActionUpdateThread() = ActionUpdateThread.EDT
                 override fun update(ev: AnActionEvent) {
-                    ev.presentation.isEnabled = cp.kind != "dir" && currentWorkingCopy != null
+                    ev.presentation.isEnabled = cp.kind != "dir" && localFile != null && localFile.isFile
                 }
                 override fun actionPerformed(ev: AnActionEvent) {
-                    SvnDiffHelper.compareWithLocalFile(project, commit, cp, currentRepoRoot, currentWorkingCopy)
+                    SvnDiffHelper.compareWithLocalFile(project, commit, cp, currentRepoRoot, currentWorkingCopy, currentActiveBranchUrl)
                 }
             })
-            add(object : DumbAwareAction(message("details.menu.open.revision", commit.revision), null, AllIcons.Actions.Preview) {
+            add(object : DumbAwareAction(message("details.menu.open.revision", commit.revision.toString()), null, AllIcons.Actions.Preview) {
                 override fun getActionUpdateThread() = ActionUpdateThread.EDT
                 override fun update(ev: AnActionEvent) {
                     ev.presentation.isEnabled = cp.kind != "dir" && cp.action != "D"
@@ -479,10 +542,12 @@ class SvnCommitDetailsPanel(
             add(object : DumbAwareAction(message("details.menu.precise.history"), message("details.menu.precise.history.desc"), AllIcons.Vcs.History) {
                 override fun getActionUpdateThread() = ActionUpdateThread.EDT
                 override fun update(ev: AnActionEvent) {
-                    ev.presentation.isEnabled = relPath.isNotBlank()
+                    ev.presentation.isEnabled = cp.path.isNotBlank() && (cp.action != "D" || commit.revision > 1L)
                 }
                 override fun actionPerformed(ev: AnActionEvent) {
-                    onOpenPreciseFileHistory(relPath)
+                    // For deleted files, peg at revision - 1 where the file still existed!
+                    val pegRev = if (cp.action == "D") (commit.revision - 1).coerceAtLeast(1L) else commit.revision
+                    onOpenPreciseFileHistory(cp.path, pegRev)
                 }
             })
             add(object : DumbAwareAction(message("details.menu.filter.path"), null, AllIcons.General.Filter) {
@@ -560,12 +625,15 @@ class SvnCommitDetailsPanel(
             font = Font(Font.MONOSPACED, Font.BOLD, JBFont.small().size)
             preferredSize = Dimension(JBUI.scale(16), JBUI.scale(18))
             horizontalAlignment = SwingConstants.CENTER
+            putClientProperty("html.disable", java.lang.Boolean.TRUE)
         }
         private val fileLabel = JLabel().apply {
             font = JBFont.regular()
+            putClientProperty("html.disable", java.lang.Boolean.TRUE)
         }
         private val dirLabel = JLabel().apply {
             font = JBFont.small()
+            putClientProperty("html.disable", java.lang.Boolean.TRUE)
         }
 
         init {
@@ -617,51 +685,37 @@ class SvnCommitDetailsPanel(
     }
 
     private class FlatHoverButton(
-        text: String?,
         icon: Icon,
         tooltip: String,
         private val onClick: () -> Unit
-    ) : JPanel() {
+    ) : JButton(icon) {
 
         private var hovered = false
         private var toggled = false
-        private var enabledState = true
-        private val iconLabel = JBLabel(icon).apply { alignmentY = Component.CENTER_ALIGNMENT }
-        private val textLabel = if (text != null) JBLabel(text).apply {
-            font = JBFont.small()
-            border = JBUI.Borders.emptyLeft(4)
-            alignmentY = Component.CENTER_ALIGNMENT
-        } else null
 
         init {
-            layout = BoxLayout(this, BoxLayout.X_AXIS)
-            isOpaque = false
             toolTipText = tooltip
+            isContentAreaFilled = false
+            isBorderPainted = false
+            isFocusPainted = false
+            isRolloverEnabled = true
             cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
-            border = if (text != null) JBUI.Borders.empty(3, 8) else JBUI.Borders.empty(4, 5)
-            add(iconLabel)
-            textLabel?.let { add(it) }
-
-            val listener = object : MouseAdapter() {
-                override fun mouseClicked(e: MouseEvent) {
-                    if (enabledState) onClick()
-                }
+            preferredSize = Dimension(JBUI.scale(26), JBUI.scale(26))
+            minimumSize = preferredSize
+            maximumSize = preferredSize
+            addActionListener {
+                if (isEnabled) onClick()
+            }
+            addMouseListener(object : MouseAdapter() {
                 override fun mouseEntered(e: MouseEvent) {
-                    if (enabledState) { hovered = true; repaint() }
+                    hovered = true
+                    repaint()
                 }
                 override fun mouseExited(e: MouseEvent) {
-                    hovered = false; repaint()
+                    hovered = false
+                    repaint()
                 }
-            }
-            addMouseListener(listener)
-            iconLabel.addMouseListener(listener)
-            textLabel?.addMouseListener(listener)
-        }
-
-        fun setLabelText(newText: String) {
-            textLabel?.text = newText
-            revalidate()
-            repaint()
+            })
         }
 
         fun setToggled(value: Boolean) {
@@ -671,9 +725,6 @@ class SvnCommitDetailsPanel(
 
         override fun setEnabled(enabled: Boolean) {
             super.setEnabled(enabled)
-            enabledState = enabled
-            iconLabel.isEnabled = enabled
-            textLabel?.isEnabled = enabled
             cursor = if (enabled) Cursor.getPredefinedCursor(Cursor.HAND_CURSOR) else Cursor.getDefaultCursor()
             repaint()
         }
@@ -683,13 +734,13 @@ class SvnCommitDetailsPanel(
             g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
             val arc = JBUI.scale(6)
             when {
-                toggled && enabledState -> {
+                toggled && isEnabled -> {
                     g2.color = JBColor(Color(0xEDF3FF), Color(0x25324D))
                     g2.fillRoundRect(0, 0, width - 1, height - 1, arc, arc)
                     g2.color = JBColor(Color(0xB9D0FA), Color(0x3D5A99))
                     g2.drawRoundRect(0, 0, width - 1, height - 1, arc, arc)
                 }
-                hovered && enabledState -> {
+                hovered && isEnabled -> {
                     g2.color = JBColor(Color(0xECEDF0), Color(0x383B40))
                     g2.fillRoundRect(0, 0, width - 1, height - 1, arc, arc)
                 }

@@ -22,7 +22,7 @@
             id="SVN Log"
             anchor="bottom"
             canCloseContents="true"
-            icon="AllIcons.Vcs.History"
+            icon="/icons/svnLogToolWindow.svg"
             factoryClass="com.svnmodernlog.ui.SvnLogToolWindowFactory"/>
 
         <applicationService
@@ -41,7 +41,7 @@
             class="com.svnmodernlog.actions.ShowInModernSvnLogAction"
             text="Show in Modern SVN Log"
             description="Open Modern SVN Log filtered to the selected directory or file"
-            icon="AllIcons.Vcs.History">
+            icon="/icons/svnLogAction.svg">
             <add-to-group group-id="ProjectViewPopupMenu" anchor="last"/>
             <add-to-group group-id="EditorPopupMenu" anchor="last"/>
             <add-to-group group-id="EditorTabPopupMenu" anchor="last"/>

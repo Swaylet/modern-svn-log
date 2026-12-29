@@ -14,6 +14,7 @@ import com.intellij.util.ui.JBUI
 import com.svnmodernlog.i18n.ModernSvnLogBundle.message
 import com.svnmodernlog.model.SvnCommit
 import com.svnmodernlog.settings.SvnLogSettings
+import com.svnmodernlog.util.SvnCodec
 import java.awt.*
 import java.awt.datatransfer.StringSelection
 import java.awt.event.KeyAdapter
@@ -32,16 +33,20 @@ import javax.swing.table.TableCellRenderer
 
 class SvnCommitTable(
     private val showRevisionColumn: Boolean,
+    initialNewestFirst: Boolean,
     private val onCommitsSelected: (List<SvnCommit>) -> Unit,
     private val onShowCommitDiff: (SvnCommit) -> Unit,
     private val onCompareTwoCommits: (SvnCommit, SvnCommit) -> Unit,
     private val onCopyChangedFileList: (List<SvnCommit>) -> Unit,
     private val onFilterByAuthor: (String) -> Unit,
-    private val onOpenInNewTab: () -> Unit
+    private val onOpenInNewTab: () -> Unit,
+    private val onToggleSort: () -> Unit
 ) : JBTable() {
 
     private val commitModel = SvnCommitTableModel(showRevisionColumn)
+    private var newestFirst: Boolean = initialNewestFirst
     private var hoveredRow = -1
+    private var hoveringDateHeader = false
 
     private var highlightQuery: String = ""
     private var highlightRegex: Pattern? = null
@@ -63,6 +68,7 @@ class SvnCommitTable(
 
         configureColumns()
         installColumnWidthPersistence()
+        installDateHeaderSortInteraction()
 
         selectionModel.addListSelectionListener { e ->
             if (!e.valueIsAdjusting) {
@@ -74,8 +80,10 @@ class SvnCommitTable(
             override fun mouseMoved(e: MouseEvent) {
                 val r = rowAtPoint(e.point)
                 if (r != hoveredRow) {
+                    val old = hoveredRow
                     hoveredRow = r
-                    repaint()
+                    repaintRow(old)
+                    repaintRow(r)
                 }
             }
         })
@@ -83,8 +91,9 @@ class SvnCommitTable(
         addMouseListener(object : MouseAdapter() {
             override fun mouseExited(e: MouseEvent) {
                 if (hoveredRow != -1) {
+                    val old = hoveredRow
                     hoveredRow = -1
-                    repaint()
+                    repaintRow(old)
                 }
             }
 
@@ -130,20 +139,44 @@ class SvnCommitTable(
         }
     }
 
+    private fun repaintRow(row: Int) {
+        if (row < 0 || row >= rowCount || columnCount <= 0) return
+        val firstRect = getCellRect(row, 0, true)
+        val lastRect = getCellRect(row, columnCount - 1, true)
+        repaint(firstRect.union(lastRect))
+    }
+
     fun setCommits(commits: List<SvnCommit>) {
-        val previousSelectedRev = selectedRow.takeIf { it in 0 until commitModel.rowCount }
-            ?.let { commitModel.getCommit(it).revision }
+        val previousSelectedRevs: Set<Long> = selectedRows
+            .filter { it in 0 until commitModel.rowCount }
+            .mapTo(LinkedHashSet()) { commitModel.getCommit(it).revision }
+
         commitModel.setCommits(commits)
         if (commits.isEmpty()) {
             onCommitsSelected(emptyList())
             return
         }
-        val restoreIdx = if (previousSelectedRev != null) {
-            commits.indexOfFirst { it.revision == previousSelectedRev }
-        } else -1
-        val targetRow = if (restoreIdx >= 0) restoreIdx else 0
-        setRowSelectionInterval(targetRow, targetRow)
-        onCommitsSelected(listOf(commitModel.getCommit(targetRow)))
+
+        val restoreIndices = if (previousSelectedRevs.isNotEmpty()) {
+            commits.indices.filter { commits[it].revision in previousSelectedRevs }
+        } else {
+            emptyList()
+        }
+
+        selectionModel.valueIsAdjusting = true
+        try {
+            clearSelection()
+            if (restoreIndices.isNotEmpty()) {
+                for (idx in restoreIndices) {
+                    addRowSelectionInterval(idx, idx)
+                }
+            } else {
+                setRowSelectionInterval(0, 0)
+            }
+        } finally {
+            selectionModel.valueIsAdjusting = false
+        }
+        onCommitsSelected(getSelectedCommits())
     }
 
     fun getSelectedCommit(): SvnCommit? {
@@ -157,45 +190,123 @@ class SvnCommitTable(
             .map { commitModel.getCommit(it) }
     }
 
+    fun setNewestFirst(value: Boolean) {
+        if (newestFirst != value) {
+            newestFirst = value
+            tableHeader.repaint()
+        }
+    }
+
+    private fun dateColumnModelIndex(): Int = if (showRevisionColumn) 3 else 2
+
+    private fun installDateHeaderSortInteraction() {
+        val dateModelIdx = dateColumnModelIndex()
+
+        fun isOnClickableDateHeader(p: Point): Boolean {
+            val viewCol = tableHeader.columnAtPoint(p)
+            if (viewCol < 0 || convertColumnIndexToModel(viewCol) != dateModelIdx) return false
+            val rect = tableHeader.getHeaderRect(viewCol)
+            // Keep leftmost 5px for resizing the Author | Date border
+            return p.x - rect.x > JBUI.scale(5)
+        }
+
+        tableHeader.addMouseMotionListener(object : MouseAdapter() {
+            override fun mouseMoved(e: MouseEvent) {
+                val onDate = isOnClickableDateHeader(e.point)
+                if (onDate) {
+                    tableHeader.cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+                    tableHeader.toolTipText = if (newestFirst) {
+                        message("table.col.date.sort.desc.tooltip")
+                    } else {
+                        message("table.col.date.sort.asc.tooltip")
+                    }
+                } else {
+                    if (hoveringDateHeader) {
+                        tableHeader.toolTipText = null
+                        if (tableHeader.cursor.type == Cursor.HAND_CURSOR) {
+                            tableHeader.cursor = Cursor.getDefaultCursor()
+                        }
+                    }
+                }
+                if (onDate != hoveringDateHeader) {
+                    hoveringDateHeader = onDate
+                    tableHeader.repaint()
+                }
+            }
+        })
+
+        tableHeader.addMouseListener(object : MouseAdapter() {
+            override fun mouseExited(e: MouseEvent) {
+                if (hoveringDateHeader) {
+                    hoveringDateHeader = false
+                    tableHeader.toolTipText = null
+                    if (tableHeader.cursor.type == Cursor.HAND_CURSOR) {
+                        tableHeader.cursor = Cursor.getDefaultCursor()
+                    }
+                    tableHeader.repaint()
+                }
+            }
+
+            override fun mouseClicked(e: MouseEvent) {
+                if (SwingUtilities.isLeftMouseButton(e) && e.clickCount == 1 &&
+                    tableHeader.resizingColumn == null && isOnClickableDateHeader(e.point)
+                ) {
+                    onToggleSort()
+                    if (hoveringDateHeader) {
+                        tableHeader.toolTipText = if (newestFirst) {
+                            message("table.col.date.sort.desc.tooltip")
+                        } else {
+                            message("table.col.date.sort.asc.tooltip")
+                        }
+                    }
+                }
+            }
+        })
+    }
+
     private fun configureColumns() {
         val cm = columnModel
         val settings = SvnLogSettings.getInstance().state
         if (showRevisionColumn) {
             cm.getColumn(0).apply {
                 cellRenderer = GraphMessageCellRenderer()
-                preferredWidth = JBUI.scale(520)
+                preferredWidth = JBUI.scale(500)
                 minWidth = JBUI.scale(160)
             }
             cm.getColumn(1).apply {
-                cellRenderer = SubtleTextRenderer(SwingConstants.RIGHT, monospace = true)
+                cellRenderer = SubtleTextRenderer(SwingConstants.CENTER, monospace = true)
                 preferredWidth = JBUI.scale(settings.colRevisionWidth.coerceIn(50, 240))
                 minWidth = JBUI.scale(50)
             }
             cm.getColumn(2).apply {
-                cellRenderer = SubtleTextRenderer(SwingConstants.LEFT, monospace = false, secondary = false)
+                cellRenderer = SubtleTextRenderer(SwingConstants.CENTER, monospace = false, secondary = false)
                 preferredWidth = JBUI.scale(settings.colAuthorWidth.coerceIn(60, 360))
                 minWidth = JBUI.scale(60)
             }
             cm.getColumn(3).apply {
                 cellRenderer = SubtleTextRenderer(SwingConstants.RIGHT, monospace = false, secondary = false)
-                preferredWidth = JBUI.scale(settings.colDateWidth.coerceIn(90, 260))
-                minWidth = JBUI.scale(90)
+                preferredWidth = JBUI.scale(settings.colDateWidth.coerceIn(110, 260))
+                minWidth = JBUI.scale(110)
+                // Disable dragging the rightmost edge of the last column (adjacent to the split-pane divider).
+                // The Author | Date divider remains fully resizable via column 2.
+                resizable = false
             }
         } else {
             cm.getColumn(0).apply {
                 cellRenderer = GraphMessageCellRenderer()
-                preferredWidth = JBUI.scale(560)
+                preferredWidth = JBUI.scale(540)
                 minWidth = JBUI.scale(160)
             }
             cm.getColumn(1).apply {
-                cellRenderer = SubtleTextRenderer(SwingConstants.LEFT, monospace = false, secondary = false)
+                cellRenderer = SubtleTextRenderer(SwingConstants.CENTER, monospace = false, secondary = false)
                 preferredWidth = JBUI.scale(settings.colAuthorWidth.coerceIn(60, 360))
                 minWidth = JBUI.scale(60)
             }
             cm.getColumn(2).apply {
                 cellRenderer = SubtleTextRenderer(SwingConstants.RIGHT, monospace = false, secondary = false)
-                preferredWidth = JBUI.scale(settings.colDateWidth.coerceIn(90, 260))
-                minWidth = JBUI.scale(90)
+                preferredWidth = JBUI.scale(settings.colDateWidth.coerceIn(110, 260))
+                minWidth = JBUI.scale(110)
+                resizable = false
             }
         }
     }
@@ -209,17 +320,25 @@ class SvnCommitTable(
             override fun columnMarginChanged(e: ChangeEvent?) {
                 val resizing = tableHeader.resizingColumn ?: return
                 val idx = resizing.modelIndex
-                val unscaled = (resizing.width / JBUIScale.scale(1f)).toInt()
+                val scale = JBUIScale.scale(1f)
+                val unscaled = (resizing.width / scale).toInt()
                 val settings = SvnLogSettings.getInstance().state
+                val dateIdx = dateColumnModelIndex()
                 if (showRevisionColumn) {
                     when (idx) {
                         1 -> settings.colRevisionWidth = unscaled
-                        2 -> settings.colAuthorWidth = unscaled
+                        2 -> {
+                            settings.colAuthorWidth = unscaled
+                            settings.colDateWidth = (columnModel.getColumn(dateIdx).width / scale).toInt()
+                        }
                         3 -> settings.colDateWidth = unscaled
                     }
                 } else {
                     when (idx) {
-                        1 -> settings.colAuthorWidth = unscaled
+                        1 -> {
+                            settings.colAuthorWidth = unscaled
+                            settings.colDateWidth = (columnModel.getColumn(dateIdx).width / scale).toInt()
+                        }
                         2 -> settings.colDateWidth = unscaled
                     }
                 }
@@ -242,7 +361,7 @@ class SvnCommitTable(
                 val older = minOf(selected[0].revision, selected[1].revision)
                 val newer = maxOf(selected[0].revision, selected[1].revision)
                 add(object : DumbAwareAction(
-                    message("table.menu.compare.two", older, newer),
+                    message("table.menu.compare.two", older.toString(), newer.toString()),
                     message("table.menu.compare.two.desc"),
                     AllIcons.Actions.Diff
                 ) {
@@ -267,8 +386,8 @@ class SvnCommitTable(
                 .distinct()
                 .count()
             add(object : DumbAwareAction(
-                if (selected.size > 1) message("table.menu.copy.files.multi", selected.size, totalUniqueFiles)
-                else message("table.menu.copy.files.single", totalUniqueFiles),
+                if (selected.size > 1) message("table.menu.copy.files.multi", selected.size.toString(), totalUniqueFiles.toString())
+                else message("table.menu.copy.files.single", totalUniqueFiles.toString()),
                 message("table.menu.copy.files.desc"),
                 AllIcons.Actions.Copy
             ) {
@@ -276,7 +395,7 @@ class SvnCommitTable(
             })
 
             if (selected.size == 1) {
-                add(object : DumbAwareAction(message("table.menu.copy.rev", primary.revision), null, AllIcons.Actions.Copy) {
+                add(object : DumbAwareAction(message("table.menu.copy.rev", primary.revision.toString()), null, AllIcons.Actions.Copy) {
                     override fun actionPerformed(ev: AnActionEvent) {
                         CopyPasteManager.getInstance().setContents(StringSelection(primary.revision.toString()))
                     }
@@ -318,20 +437,31 @@ class SvnCommitTable(
         }
     }
 
-    private fun buildHighlightedHtml(rawText: String, isSelected: Boolean): String {
+    /**
+     * Returns `(displayText, isHtml)`. When `isHtml == false`, `html.disable` is kept `TRUE` on the
+     * JLabel so commit messages starting with `<html>` are never parsed as Swing HTML or trigger remote image loads.
+     */
+    private fun buildHighlightedDisplay(rawText: String, isSelected: Boolean): Pair<String, Boolean> {
         val q = highlightQuery
-        if (q.isEmpty()) return rawText
+        if (q.isEmpty()) return rawText to false
 
         val ranges = mutableListOf<IntRange>()
         val pattern = highlightRegex
         if (pattern != null) {
-            val m = pattern.matcher(rawText)
-            var guard = 0
-            while (m.find() && guard < 30) {
-                if (m.end() > m.start()) {
-                    ranges.add(m.start() until m.end())
+            try {
+                val cellDeadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(25)
+                val m = pattern.matcher(SvnCodec.DeadlineCharSequence(rawText, cellDeadline))
+                var guard = 0
+                while (m.find() && guard < 30) {
+                    if (m.end() > m.start()) {
+                        ranges.add(m.start() until m.end())
+                    }
+                    guard++
                 }
-                guard++
+            } catch (_: SvnCodec.RegexTimeoutException) {
+                return rawText to false
+            } catch (_: StackOverflowError) {
+                return rawText to false
             }
         } else {
             var idx = 0
@@ -345,7 +475,7 @@ class SvnCommitTable(
             }
         }
 
-        if (ranges.isEmpty()) return rawText
+        if (ranges.isEmpty()) return rawText to false
 
         val isDark = !JBColor.isBright()
         val bgHex = when {
@@ -369,7 +499,7 @@ class SvnCommitTable(
             sb.append(escapeHtml(rawText.substring(pos)))
         }
         sb.append("</nobr></html>")
-        return sb.toString()
+        return sb.toString() to true
     }
 
     private fun escapeHtml(s: String): String =
@@ -386,24 +516,34 @@ class SvnCommitTable(
         ): Component {
             super.getTableCellRendererComponent(table, value, false, false, row, column)
             font = JBFont.small()
-            foreground = JBColor.GRAY
-            background = table.background
             val modelIdx = table.convertColumnIndexToModel(column)
-            horizontalAlignment = if (showRevisionColumn) {
-                when (modelIdx) {
-                    1, 3 -> SwingConstants.RIGHT
-                    else -> SwingConstants.LEFT
-                }
+            val isDateCol = (modelIdx == dateColumnModelIndex())
+            foreground = if (isDateCol && hoveringDateHeader) table.foreground else JBColor.GRAY
+            background = if (isDateCol && hoveringDateHeader) {
+                JBColor(Color(0xEFF3FA), Color(0x2D3139))
             } else {
-                when (modelIdx) {
-                    2 -> SwingConstants.RIGHT
-                    else -> SwingConstants.LEFT
-                }
+                table.background
             }
-            val leftPad = if (modelIdx == 0) JBUI.scale(30) else JBUI.scale(6)
+            if (isDateCol) {
+                icon = if (newestFirst) AllIcons.General.ArrowDown else AllIcons.General.ArrowUp
+                horizontalTextPosition = SwingConstants.LEADING
+                iconTextGap = JBUI.scale(3)
+            } else {
+                icon = null
+            }
+            horizontalAlignment = when {
+                modelIdx == 0 -> SwingConstants.LEFT
+                isDateCol -> SwingConstants.RIGHT
+                else -> SwingConstants.CENTER
+            }
+            val leftPad = when {
+                modelIdx == 0 -> JBUI.scale(30)
+                else -> JBUI.scale(8)
+            }
+            val rightPad = if (horizontalAlignment == SwingConstants.CENTER) JBUI.scale(8) else JBUI.scale(10)
             border = BorderFactory.createCompoundBorder(
                 BorderFactory.createMatteBorder(0, 0, 1, 0, JBColor.border()),
-                JBUI.Borders.empty(0, leftPad, 0, 10)
+                JBUI.Borders.empty(0, leftPad, 0, rightPad)
             )
             return this
         }
@@ -426,6 +566,7 @@ class SvnCommitTable(
             this.kind = badgeKind
             this.rowSelected = selected
             foreground = when (badgeKind) {
+                SvnCommit.BadgeKind.BRANCH -> JBColor(Color(0x0F766E), Color(0x7CEAD9))
                 SvnCommit.BadgeKind.MERGE -> JBColor(Color(0x1E56C5), Color(0x9BC1FF))
                 SvnCommit.BadgeKind.TAG -> JBColor(Color(0x7B32B3), Color(0xDFB0FF))
             }
@@ -438,10 +579,12 @@ class SvnCommitTable(
             val y = JBUI.scale(4)
             val h = (height - JBUI.scale(8)).coerceAtLeast(JBUI.scale(15))
             val fill = when (kind) {
+                SvnCommit.BadgeKind.BRANCH -> JBColor(Color(0xE6F7F5), Color(0x1C3D3B))
                 SvnCommit.BadgeKind.MERGE -> JBColor(Color(0xE8F0FF), Color(0x253A5E))
                 SvnCommit.BadgeKind.TAG -> JBColor(Color(0xF4E8FF), Color(0x3D2952))
             }
             val stroke = when (kind) {
+                SvnCommit.BadgeKind.BRANCH -> JBColor(Color(0xA8DFD8), Color(0x2F6E6A))
                 SvnCommit.BadgeKind.MERGE -> JBColor(Color(0xBDD3FA), Color(0x3E5F99))
                 SvnCommit.BadgeKind.TAG -> JBColor(Color(0xDCBFF5), Color(0x6E4894))
             }
@@ -527,19 +670,22 @@ class SvnCommitTable(
             isLast = (row == table.rowCount - 1)
 
             if (commit != null) {
-                dotColor = when {
-                    commit.isTagLike -> TAG_DOT
-                    commit.isMergeLike -> MERGE_DOT
-                    else -> NORMAL_DOT
-                }
                 val badge = commit.extractBadge()
+                dotColor = when (badge?.second) {
+                    SvnCommit.BadgeKind.TAG -> TAG_DOT
+                    SvnCommit.BadgeKind.BRANCH -> BRANCH_DOT
+                    SvnCommit.BadgeKind.MERGE -> MERGE_DOT
+                    null -> NORMAL_DOT
+                }
                 if (badge != null) {
                     badgeChip.configure(badge.first, badge.second, isSelected)
                     badgeWrapper.isVisible = true
                 } else {
                     badgeWrapper.isVisible = false
                 }
-                msgLabel.text = buildHighlightedHtml(commit.firstLineMessage, isSelected)
+                val (displayText, isHtml) = buildHighlightedDisplay(commit.firstLineMessage, isSelected)
+                msgLabel.putClientProperty("html.disable", if (isHtml) null else java.lang.Boolean.TRUE)
+                msgLabel.text = displayText
                 msgLabel.foreground = if (isSelected) table.selectionForeground else table.foreground
                 toolTipText = "<html><b>r${commit.revision}</b> · ${escapeHtml(commit.author)} · ${commit.formattedFullDate()}<br/>" +
                     escapeHtml(commit.message.trim()).replace("\n", "<br/>") +
@@ -557,6 +703,7 @@ class SvnCommitTable(
 
         init {
             horizontalAlignment = align
+            putClientProperty("html.disable", java.lang.Boolean.TRUE)
         }
 
         override fun getTableCellRendererComponent(
@@ -569,7 +716,11 @@ class SvnCommitTable(
         ): Component {
             super.getTableCellRendererComponent(table, value, isSelected, hasFocus, row, column)
             background = rowBackground(isSelected, row)
-            border = JBUI.Borders.empty(0, 6, 0, 10)
+            border = if (align == SwingConstants.CENTER) {
+                JBUI.Borders.empty(0, 8, 0, 8)
+            } else {
+                JBUI.Borders.empty(0, 8, 0, 10)
+            }
             font = if (monospace) {
                 Font(Font.MONOSPACED, Font.PLAIN, JBFont.small().size)
             } else {
@@ -644,6 +795,7 @@ class SvnCommitTable(
     companion object {
         private val LINE_COLOR = JBColor(Color(0x6FA86F), Color(0x528056))
         private val NORMAL_DOT = JBColor(Color(0x5D9C48), Color(0x6AAB73))
+        private val BRANCH_DOT = JBColor(Color(0x0D9488), Color(0x2DD4BF))
         private val MERGE_DOT = JBColor(Color(0x3574F0), Color(0x548AF7))
         private val TAG_DOT = JBColor(Color(0xA158D6), Color(0xC77DBB))
     }

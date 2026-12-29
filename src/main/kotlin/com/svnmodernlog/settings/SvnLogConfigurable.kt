@@ -2,6 +2,8 @@ package com.svnmodernlog.settings
 
 import com.intellij.openapi.fileChooser.FileChooserDescriptorFactory
 import com.intellij.openapi.options.Configurable
+import com.intellij.openapi.progress.ProcessCanceledException
+import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.ui.TextFieldWithBrowseButton
 import com.intellij.ui.components.JBCheckBox
@@ -39,11 +41,29 @@ class SvnLogConfigurable : Configurable {
         val testBtn = JButton(message("settings.svn.test.btn")).apply {
             addActionListener {
                 val exe = pathField.text.trim().ifEmpty { SvnLogSettings.getInstance().resolveSvnExecutable() }
-                try {
-                    val ver = SvnCliService.getVersion(exe)
-                    Messages.showInfoMessage(message("settings.svn.test.ok", exe, ver), message("plugin.title"))
-                } catch (ex: Exception) {
-                    Messages.showErrorDialog(message("settings.svn.test.fail", exe, ex.message ?: ""), message("plugin.title"))
+                var detectedVersion: String? = null
+                var failure: Exception? = null
+                val completed = ProgressManager.getInstance().runProcessWithProgressSynchronously(
+                    {
+                        val indicator = ProgressManager.getInstance().progressIndicator
+                        try {
+                            detectedVersion = SvnCliService.getVersion(exe, indicator = indicator)
+                        } catch (pce: ProcessCanceledException) {
+                            throw pce
+                        } catch (ex: Exception) {
+                            failure = ex
+                        }
+                    },
+                    message("settings.svn.testing"),
+                    true,
+                    null
+                )
+                if (!completed) return@addActionListener
+                val err = failure
+                if (err != null) {
+                    Messages.showErrorDialog(message("settings.svn.test.fail", exe, err.message ?: ""), message("plugin.title"))
+                } else {
+                    Messages.showInfoMessage(message("settings.svn.test.ok", exe, detectedVersion.orEmpty()), message("plugin.title"))
                 }
             }
         }
@@ -67,7 +87,7 @@ class SvnLogConfigurable : Configurable {
         val clearCacheBtn = JButton(message("settings.clear.cache.btn")).apply {
             addActionListener {
                 val count = SvnLogCache.clearAll()
-                Messages.showInfoMessage(message("settings.clear.cache.done", count), message("plugin.title"))
+                Messages.showInfoMessage(message("settings.clear.cache.done", count.toString()), message("plugin.title"))
             }
         }
         val cacheRow = JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply {

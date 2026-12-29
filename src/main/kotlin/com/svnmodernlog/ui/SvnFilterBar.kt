@@ -43,8 +43,6 @@ class SvnFilterBar(
     private val onRequestBranches: ((List<SvnBranchTarget>) -> Unit) -> Unit,
     private val onRefresh: () -> Unit,
     private val onLoadMore: () -> Unit,
-    private val onNewTab: () -> Unit,
-    private val onToggleSort: () -> Unit,
     private val onToggleDetails: () -> Unit,
     private val onClearScopedSubPath: () -> Unit = {},
     private val onReturnFocusToTable: () -> Unit = {}
@@ -139,19 +137,23 @@ class SvnFilterBar(
     private val datePill = FilterPillButton(message("filter.date"), onClick = { showDatePopup() }, onClear = {
         updateFilter(currentFilter.copy(datePreset = DatePreset.ALL, customDateFromMillis = null, customDateToMillis = null))
     })
-    private val pathPill = FilterPillButton(message("filter.path"), onClick = { showPathAndWcPopup() }, onClear = {
-        if (scopedSubPath.isNotBlank()) {
+    private val modulePill = FilterPillButton(message("filter.module"), onClick = { showModulePopup() }, onClear = null).apply {
+        isVisible = false
+    }
+    private val pathPill = FilterPillButton(message("filter.path"), onClick = { showPathFilterPopup() }, onClear = {
+        if (currentFilter.pathFilter.isNotBlank()) {
+            updateFilter(currentFilter.copy(pathFilter = ""))
+        } else if (scopedSubPath.isNotBlank()) {
             scopedSubPath = ""
             onClearScopedSubPath()
-        } else {
-            updateFilter(currentFilter.copy(pathFilter = ""))
         }
     })
 
     private val refreshBtn = createToolbarIconButton(AllIcons.Actions.Refresh, message("toolbar.refresh.tooltip")) { onRefresh() }
-    private val loadMoreBtn = createToolbarIconButton(AllIcons.Actions.Download, message("toolbar.load.more.tooltip", SvnLogSettings.getInstance().state.loadMoreBatchSize)) { onLoadMore() }
-    private val newTabBtn = createToolbarIconButton(AllIcons.General.Add, message("toolbar.new.tab.tooltip")) { onNewTab() }
-    private val sortBtn = createToolbarIconButton(AllIcons.ObjectBrowser.SortByType, message("toolbar.sort.tooltip")) { onToggleSort() }
+    private val loadMoreBtn = createToolbarIconButton(
+        AllIcons.Actions.Download,
+        message("toolbar.load.more.tooltip", SvnLogSettings.getInstance().state.loadMoreBatchSize.toString())
+    ) { onLoadMore() }
     private val detailsBtn = createToolbarIconButton(AllIcons.Actions.PreviewDetails, message("toolbar.details.tooltip")) { onToggleDetails() }
     private val settingsBtn = createToolbarIconButton(AllIcons.General.Settings, message("toolbar.settings.tooltip")) {
         ShowSettingsUtil.getInstance().showSettingsDialog(project, SvnLogConfigurable::class.java)
@@ -170,6 +172,7 @@ class SvnFilterBar(
         val leftPanel = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(6), 0)).apply {
             isOpaque = false
             add(searchBoxContainer)
+            add(modulePill)
             add(branchPill)
             add(userPill)
             add(datePill)
@@ -178,10 +181,8 @@ class SvnFilterBar(
 
         val rightPanel = JPanel(FlowLayout(FlowLayout.RIGHT, JBUI.scale(2), 0)).apply {
             isOpaque = false
-            add(newTabBtn)
             add(refreshBtn)
             add(loadMoreBtn)
-            add(sortBtn)
             add(detailsBtn)
             add(settingsBtn)
         }
@@ -320,25 +321,33 @@ class SvnFilterBar(
             datePill.setState(message("filter.date.prefix", currentFilter.datePreset.label), active = true, showClear = true)
         }
 
-        // Path pill
-        val subPath = currentFilter.pathFilter.trim()
+        // Module pill (shown only when workspace has 2+ discovered SVN working copies)
         val wcName = activeWorkingCopy?.displayName.orEmpty()
-        when {
-            scopedSubPath.isNotEmpty() -> {
-                val shortScoped = scopedSubPath.substringAfterLast('/').ifEmpty { scopedSubPath }
-                val label = if (shortScoped.length > 26) "...${shortScoped.takeLast(23)}" else shortScoped
-                pathPill.setState(message("filter.path.precise.prefix", label), active = true, showClear = true)
-                pathPill.toolTipText = message("filter.path.precise.tooltip", scopedSubPath)
+        modulePill.isVisible = availableWorkingCopies.size > 1
+        if (modulePill.isVisible) {
+            if (wcName.isNotEmpty()) {
+                val shortWc = if (wcName.length > 26) "...${wcName.takeLast(23)}" else wcName
+                modulePill.setState(message("filter.module.prefix", shortWc), active = true, showClear = false)
+                modulePill.toolTipText = message("filter.module.tooltip", activeWorkingCopy?.localPath ?: "", activeWorkingCopy?.url ?: "")
+            } else {
+                modulePill.setState(message("filter.module"), active = false, showClear = false)
+                modulePill.toolTipText = message("filter.module.popup.title")
             }
+        }
+
+        // Path pill (dedicated to sub-path filtering & scoped file history)
+        val subPath = currentFilter.pathFilter.trim()
+        when {
             subPath.isNotEmpty() -> {
                 val shortPath = if (subPath.length > 28) "...${subPath.takeLast(25)}" else subPath
                 pathPill.setState(message("filter.path.prefix", shortPath), active = true, showClear = true)
                 pathPill.toolTipText = message("filter.path.tooltip.subpath", wcName, subPath)
             }
-            wcName.isNotEmpty() -> {
-                val shortWc = if (wcName.length > 28) "...${wcName.takeLast(25)}" else wcName
-                pathPill.setState(message("filter.path.prefix", shortWc), active = true, showClear = false)
-                pathPill.toolTipText = message("filter.path.tooltip.wc", activeWorkingCopy?.localPath ?: "", activeWorkingCopy?.url ?: "")
+            scopedSubPath.isNotEmpty() -> {
+                val shortScoped = scopedSubPath.substringAfterLast('/').ifEmpty { scopedSubPath }
+                val label = if (shortScoped.length > 26) "...${shortScoped.takeLast(23)}" else shortScoped
+                pathPill.setState(message("filter.path.precise.prefix", label), active = true, showClear = true)
+                pathPill.toolTipText = message("filter.path.precise.tooltip", scopedSubPath)
             }
             else -> {
                 pathPill.setState(message("filter.path"), active = false, showClear = false)
@@ -366,20 +375,56 @@ class SvnFilterBar(
     }
 
     private fun showBranchListPopup(branches: List<SvnBranchTarget>) {
-        val items = mutableListOf<Any>()
-        items.addAll(branches)
-        items.add(message("filter.branch.custom"))
+        val popupWidth = JBUI.scale(400)
+        val panel = JPanel(BorderLayout(0, 6)).apply {
+            border = JBUI.Borders.empty(8)
+            preferredSize = Dimension(popupWidth, JBUI.scale(380))
+        }
 
-        val popup = JBPopupFactory.getInstance()
-            .createPopupChooserBuilder(items)
-            .setTitle(message("filter.branch.popup.title"))
-            .setNamerForFiltering { item ->
-                when (item) {
-                    is SvnBranchTarget -> "${item.displayName} ${item.url}"
-                    else -> item.toString()
+        val searchBox = SearchTextField(false).apply {
+            textEditor.emptyText.text = message("filter.branch.search.placeholder", branches.size.toString())
+        }
+
+        val customSentinel = message("filter.branch.custom")
+        // Pre-index lowercase displayName & url once so typing does zero per-item string allocations
+        val indexedBranches = branches.map { b ->
+            Triple(b, b.displayName.lowercase(), b.url.lowercase())
+        }
+
+        // Batch AbstractListModel fires at most 1-2 ListDataEvents per filter pass (instead of O(N) events
+        // from DefaultListModel.addElement, which caused O(N^2) Swing layout recalculations on large branch lists).
+        val listModel = object : AbstractListModel<Any>() {
+            private var items: List<Any> = emptyList()
+
+            override fun getSize(): Int = items.size
+            override fun getElementAt(index: Int): Any = items[index]
+
+            fun replaceAll(newItems: List<Any>) {
+                val oldSize = items.size
+                val newSize = newItems.size
+                items = newItems
+                when {
+                    oldSize == 0 && newSize > 0 -> fireIntervalAdded(this, 0, newSize - 1)
+                    oldSize > 0 && newSize == 0 -> fireIntervalRemoved(this, 0, oldSize - 1)
+                    oldSize > newSize -> {
+                        fireIntervalRemoved(this, newSize, oldSize - 1)
+                        if (newSize > 0) fireContentsChanged(this, 0, newSize - 1)
+                    }
+                    newSize > oldSize -> {
+                        fireIntervalAdded(this, oldSize, newSize - 1)
+                        if (oldSize > 0) fireContentsChanged(this, 0, oldSize - 1)
+                    }
+                    newSize > 0 -> fireContentsChanged(this, 0, newSize - 1)
                 }
             }
-            .setRenderer(object : DefaultListCellRenderer() {
+        }
+
+        val branchList = JBList(listModel).apply {
+            selectionMode = ListSelectionModel.SINGLE_SELECTION
+            // Fixed cell dimensions make JList layout O(1): only the ~14 visible rows are ever rendered
+            fixedCellHeight = JBUI.scale(26)
+            fixedCellWidth = popupWidth - JBUI.scale(34)
+            cellRenderer = object : DefaultListCellRenderer() {
                 override fun getListCellRendererComponent(
                     list: JList<*>?,
                     value: Any?,
@@ -388,7 +433,8 @@ class SvnFilterBar(
                     cellHasFocus: Boolean
                 ): Component {
                     val comp = super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus) as JLabel
-                    comp.border = JBUI.Borders.empty(4, 8)
+                    comp.putClientProperty("html.disable", java.lang.Boolean.TRUE)
+                    comp.border = JBUI.Borders.empty(0, 8)
                     if (value is SvnBranchTarget) {
                         comp.icon = AllIcons.Vcs.Branch
                         comp.text = if (value.isCurrentWorkingCopy) "${value.displayName}  ${message("filter.branch.current.suffix")}" else value.displayName
@@ -396,38 +442,144 @@ class SvnFilterBar(
                     } else {
                         comp.icon = AllIcons.General.Add
                         comp.text = value.toString()
+                        comp.toolTipText = null
                     }
                     return comp
                 }
-            })
-            .setItemChosenCallback { chosen ->
-                when (chosen) {
-                    is SvnBranchTarget -> onBranchSelected(chosen)
-                    is String -> {
-                        val defaultUrl = activeBranch?.url ?: activeWorkingCopy?.url.orEmpty()
-                        val input = Messages.showInputDialog(
-                            project,
-                            message("filter.branch.custom.prompt"),
-                            message("filter.branch.custom.title"),
-                            null,
-                            defaultUrl,
-                            null
-                        )?.trim()
-                        if (!input.isNullOrBlank()) {
-                            onBranchSelected(
-                                SvnBranchTarget(
-                                    displayName = input.trimEnd('/').substringAfterLast('/'),
-                                    url = input.trimEnd('/'),
-                                    repoRoot = activeWorkingCopy?.repoRoot.orEmpty(),
-                                    workingCopy = activeWorkingCopy,
-                                    isCurrentWorkingCopy = false
-                                )
-                            )
+            }
+        }
+
+        fun refillBranches(keyword: String) {
+            val tokens = keyword.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+            val result = ArrayList<Any>(if (tokens.isEmpty()) branches.size + 1 else 64)
+            if (tokens.isEmpty()) {
+                result.addAll(branches)
+            } else {
+                for ((b, nameLower, urlLower) in indexedBranches) {
+                    var allMatch = true
+                    for (t in tokens) {
+                        if (!nameLower.contains(t) && !urlLower.contains(t)) {
+                            allMatch = false
+                            break
                         }
+                    }
+                    if (allMatch) result.add(b)
+                }
+            }
+            result.add(customSentinel)
+            listModel.replaceAll(result)
+            if (listModel.size > 0) {
+                branchList.ensureIndexIsVisible(0)
+            }
+        }
+        refillBranches("")
+
+        val filterTimer = Timer(60) {
+            refillBranches(searchBox.text)
+        }.apply {
+            isRepeats = false
+        }
+
+        searchBox.addDocumentListener(object : DocumentListener {
+            override fun insertUpdate(e: DocumentEvent?) = filterTimer.restart()
+            override fun removeUpdate(e: DocumentEvent?) = filterTimer.restart()
+            override fun changedUpdate(e: DocumentEvent?) = filterTimer.restart()
+        })
+
+        val scrollPane = JBScrollPane(branchList).apply {
+            horizontalScrollBarPolicy = ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER
+        }
+        panel.add(searchBox, BorderLayout.NORTH)
+        panel.add(scrollPane, BorderLayout.CENTER)
+
+        val popup = JBPopupFactory.getInstance()
+            .createComponentPopupBuilder(panel, searchBox.textEditor)
+            .setTitle("${message("filter.branch.popup.title")} (${branches.size})")
+            .setFocusable(true)
+            .setRequestFocus(true)
+            .setCancelCallback {
+                filterTimer.stop()
+                true
+            }
+            .createPopup()
+
+        fun chooseItem(chosen: Any?) {
+            if (chosen == null) return
+            filterTimer.stop()
+            popup.cancel()
+            when (chosen) {
+                is SvnBranchTarget -> onBranchSelected(chosen)
+                is String -> {
+                    val defaultUrl = activeBranch?.url ?: activeWorkingCopy?.url.orEmpty()
+                    val input = Messages.showInputDialog(
+                        project,
+                        message("filter.branch.custom.prompt"),
+                        message("filter.branch.custom.title"),
+                        null,
+                        defaultUrl,
+                        null
+                    )?.trim()
+                    if (!input.isNullOrBlank()) {
+                        onBranchSelected(
+                            SvnBranchTarget(
+                                displayName = input.trimEnd('/').substringAfterLast('/'),
+                                url = input.trimEnd('/'),
+                                repoRoot = activeWorkingCopy?.repoRoot.orEmpty(),
+                                workingCopy = activeWorkingCopy,
+                                isCurrentWorkingCopy = false
+                            )
+                        )
                     }
                 }
             }
-            .createPopup()
+        }
+
+        branchList.addMouseListener(object : MouseAdapter() {
+            override fun mouseClicked(e: MouseEvent) {
+                if (e.clickCount >= 1 && SwingUtilities.isLeftMouseButton(e)) {
+                    val idx = branchList.locationToIndex(e.point)
+                    if (idx >= 0) chooseItem(listModel.getElementAt(idx))
+                }
+            }
+        })
+
+        searchBox.textEditor.addKeyListener(object : KeyAdapter() {
+            override fun keyPressed(e: KeyEvent) {
+                when (e.keyCode) {
+                    KeyEvent.VK_DOWN -> {
+                        if (filterTimer.isRunning) {
+                            filterTimer.stop()
+                            refillBranches(searchBox.text)
+                        }
+                        if (listModel.size > 0) {
+                            branchList.selectedIndex = 0
+                            branchList.requestFocusInWindow()
+                        }
+                        e.consume()
+                    }
+                    KeyEvent.VK_ENTER -> {
+                        if (filterTimer.isRunning) {
+                            filterTimer.stop()
+                            refillBranches(searchBox.text)
+                        }
+                        if (listModel.size > 0) {
+                            chooseItem(listModel.getElementAt(0))
+                        }
+                        e.consume()
+                    }
+                }
+            }
+        })
+
+        branchList.addKeyListener(object : KeyAdapter() {
+            override fun keyPressed(e: KeyEvent) {
+                if (e.keyCode == KeyEvent.VK_ENTER) {
+                    chooseItem(branchList.selectedValue)
+                    e.consume()
+                }
+            }
+        })
+
         popup.show(RelativePoint.getSouthWestOf(branchPill))
     }
 
@@ -573,44 +725,50 @@ class SvnFilterBar(
         }
     }
 
-    private fun showPathAndWcPopup() {
-        val panel = JPanel(BorderLayout(0, 8)).apply {
+    private fun showModulePopup() {
+        val popupWidth = JBUI.scale(400)
+        val panel = JPanel(BorderLayout(0, 6)).apply {
             border = JBUI.Borders.empty(8)
-            preferredSize = Dimension(JBUI.scale(380), JBUI.scale(360))
-        }
-
-        val subPathField = JBTextField(currentFilter.pathFilter).apply {
-            emptyText.text = message("filter.path.subpath.placeholder")
-        }
-        val applyPathBtn = JButton(message("filter.path.subpath.apply")).apply {
-            addActionListener {
-                updateFilter(currentFilter.copy(pathFilter = subPathField.text.trim()))
-            }
-        }
-        val topRow = JPanel(BorderLayout(6, 0)).apply {
-            isOpaque = false
-            add(JBLabel(message("filter.path.subpath.label")), BorderLayout.WEST)
-            add(subPathField, BorderLayout.CENTER)
-            add(applyPathBtn, BorderLayout.EAST)
+            preferredSize = Dimension(popupWidth, JBUI.scale(360))
         }
 
         val wcSearch = SearchTextField(false).apply {
-            textEditor.emptyText.text = message("filter.path.wc.search.placeholder", availableWorkingCopies.size)
+            textEditor.emptyText.text = message("filter.module.search.placeholder", availableWorkingCopies.size.toString())
         }
-        val listModel = DefaultListModel<SvnWorkingCopy>()
-        fun refillWcList(keyword: String) {
-            listModel.clear()
-            val kw = keyword.trim().lowercase()
-            for (wc in availableWorkingCopies) {
-                if (kw.isEmpty() || wc.displayName.lowercase().contains(kw) || wc.localPath.lowercase().contains(kw)) {
-                    listModel.addElement(wc)
+        val indexedWcs = availableWorkingCopies.map { wc ->
+            Triple(wc, wc.displayName.lowercase(), wc.localPath.lowercase())
+        }
+
+        val listModel = object : AbstractListModel<SvnWorkingCopy>() {
+            private var items: List<SvnWorkingCopy> = emptyList()
+
+            override fun getSize(): Int = items.size
+            override fun getElementAt(index: Int): SvnWorkingCopy = items[index]
+
+            fun replaceAll(newItems: List<SvnWorkingCopy>) {
+                val oldSize = items.size
+                val newSize = newItems.size
+                items = newItems
+                when {
+                    oldSize == 0 && newSize > 0 -> fireIntervalAdded(this, 0, newSize - 1)
+                    oldSize > 0 && newSize == 0 -> fireIntervalRemoved(this, 0, oldSize - 1)
+                    oldSize > newSize -> {
+                        fireIntervalRemoved(this, newSize, oldSize - 1)
+                        if (newSize > 0) fireContentsChanged(this, 0, newSize - 1)
+                    }
+                    newSize > oldSize -> {
+                        fireIntervalAdded(this, oldSize, newSize - 1)
+                        if (oldSize > 0) fireContentsChanged(this, 0, oldSize - 1)
+                    }
+                    newSize > 0 -> fireContentsChanged(this, 0, newSize - 1)
                 }
             }
         }
-        refillWcList("")
 
         val wcList = JBList(listModel).apply {
             selectionMode = ListSelectionModel.SINGLE_SELECTION
+            fixedCellHeight = JBUI.scale(26)
+            fixedCellWidth = popupWidth - JBUI.scale(34)
             cellRenderer = object : DefaultListCellRenderer() {
                 override fun getListCellRendererComponent(
                     list: JList<*>?,
@@ -620,7 +778,8 @@ class SvnFilterBar(
                     cellHasFocus: Boolean
                 ): Component {
                     val comp = super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus) as JLabel
-                    comp.border = JBUI.Borders.empty(4, 8)
+                    comp.putClientProperty("html.disable", java.lang.Boolean.TRUE)
+                    comp.border = JBUI.Borders.empty(0, 8)
                     if (value is SvnWorkingCopy) {
                         val isCurrent = value.localPath == activeWorkingCopy?.localPath
                         comp.icon = if (isCurrent) AllIcons.Actions.Checked else AllIcons.Nodes.Module
@@ -632,44 +791,174 @@ class SvnFilterBar(
             }
         }
 
-        wcSearch.addDocumentListener(object : DocumentListener {
-            override fun insertUpdate(e: DocumentEvent?) = refillWcList(wcSearch.text)
-            override fun removeUpdate(e: DocumentEvent?) = refillWcList(wcSearch.text)
-            override fun changedUpdate(e: DocumentEvent?) = refillWcList(wcSearch.text)
-        })
+        fun refillWcList(keyword: String) {
+            val tokens = keyword.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+            val result = ArrayList<SvnWorkingCopy>(if (tokens.isEmpty()) availableWorkingCopies.size else 32)
+            if (tokens.isEmpty()) {
+                result.addAll(availableWorkingCopies)
+            } else {
+                for ((wc, nameLower, pathLower) in indexedWcs) {
+                    var allMatch = true
+                    for (t in tokens) {
+                        if (!nameLower.contains(t) && !pathLower.contains(t)) {
+                            allMatch = false
+                            break
+                        }
+                    }
+                    if (allMatch) result.add(wc)
+                }
+            }
+            listModel.replaceAll(result)
+            if (listModel.size > 0) {
+                wcList.ensureIndexIsVisible(0)
+            }
+        }
+        refillWcList("")
 
-        val centerPanel = JPanel(BorderLayout(0, 4)).apply {
-            isOpaque = false
-            add(wcSearch, BorderLayout.NORTH)
-            add(JBScrollPane(wcList), BorderLayout.CENTER)
+        val filterTimer = Timer(60) {
+            refillWcList(wcSearch.text)
+        }.apply {
+            isRepeats = false
         }
 
-        panel.add(topRow, BorderLayout.NORTH)
-        panel.add(centerPanel, BorderLayout.CENTER)
+        wcSearch.addDocumentListener(object : DocumentListener {
+            override fun insertUpdate(e: DocumentEvent?) = filterTimer.restart()
+            override fun removeUpdate(e: DocumentEvent?) = filterTimer.restart()
+            override fun changedUpdate(e: DocumentEvent?) = filterTimer.restart()
+        })
+
+        val scrollPane = JBScrollPane(wcList).apply {
+            horizontalScrollBarPolicy = ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER
+        }
+        panel.add(wcSearch, BorderLayout.NORTH)
+        panel.add(scrollPane, BorderLayout.CENTER)
 
         val popup = JBPopupFactory.getInstance()
             .createComponentPopupBuilder(panel, wcSearch.textEditor)
+            .setTitle("${message("filter.module.popup.title")} (${availableWorkingCopies.size})")
+            .setFocusable(true)
+            .setRequestFocus(true)
+            .setCancelCallback {
+                filterTimer.stop()
+                true
+            }
+            .createPopup()
+
+        fun chooseWc(selected: SvnWorkingCopy?) {
+            if (selected == null) return
+            filterTimer.stop()
+            popup.cancel()
+            onWorkingCopySelected(selected)
+        }
+
+        wcList.addMouseListener(object : MouseAdapter() {
+            override fun mouseClicked(e: MouseEvent) {
+                if (e.clickCount >= 1 && SwingUtilities.isLeftMouseButton(e)) {
+                    val idx = wcList.locationToIndex(e.point)
+                    if (idx >= 0) chooseWc(listModel.getElementAt(idx))
+                }
+            }
+        })
+
+        wcSearch.textEditor.addKeyListener(object : KeyAdapter() {
+            override fun keyPressed(e: KeyEvent) {
+                when (e.keyCode) {
+                    KeyEvent.VK_DOWN -> {
+                        if (filterTimer.isRunning) {
+                            filterTimer.stop()
+                            refillWcList(wcSearch.text)
+                        }
+                        if (listModel.size > 0) {
+                            wcList.selectedIndex = 0
+                            wcList.requestFocusInWindow()
+                        }
+                        e.consume()
+                    }
+                    KeyEvent.VK_ENTER -> {
+                        if (filterTimer.isRunning) {
+                            filterTimer.stop()
+                            refillWcList(wcSearch.text)
+                        }
+                        if (listModel.size > 0) {
+                            chooseWc(listModel.getElementAt(0))
+                        }
+                        e.consume()
+                    }
+                }
+            }
+        })
+
+        wcList.addKeyListener(object : KeyAdapter() {
+            override fun keyPressed(e: KeyEvent) {
+                if (e.keyCode == KeyEvent.VK_ENTER) {
+                    chooseWc(wcList.selectedValue)
+                    e.consume()
+                }
+            }
+        })
+
+        popup.show(RelativePoint.getSouthWestOf(modulePill))
+    }
+
+    private fun showPathFilterPopup() {
+        val panel = JPanel(BorderLayout(0, 8)).apply {
+            border = JBUI.Borders.empty(10, 12)
+            preferredSize = Dimension(JBUI.scale(420), JBUI.scale(84))
+        }
+
+        val subPathField = JBTextField(currentFilter.pathFilter).apply {
+            emptyText.text = message("filter.path.subpath.placeholder")
+        }
+
+        val buttonsPanel = JPanel(FlowLayout(FlowLayout.RIGHT, JBUI.scale(4), 0)).apply {
+            isOpaque = false
+        }
+        val applyBtn = JButton(message("filter.path.subpath.apply"))
+        val clearBtn = JButton(message("filter.path.subpath.clear")).apply {
+            isVisible = currentFilter.pathFilter.isNotBlank()
+        }
+        buttonsPanel.add(applyBtn)
+        buttonsPanel.add(clearBtn)
+
+        val inputRow = JPanel(BorderLayout(6, 0)).apply {
+            isOpaque = false
+            add(JBLabel(message("filter.path.subpath.label")), BorderLayout.WEST)
+            add(subPathField, BorderLayout.CENTER)
+            add(buttonsPanel, BorderLayout.EAST)
+        }
+
+        val hintLabel = JBLabel(message("filter.path.subpath.hint")).apply {
+            font = JBFont.small()
+            foreground = JBColor.GRAY
+        }
+
+        panel.add(inputRow, BorderLayout.NORTH)
+        panel.add(hintLabel, BorderLayout.SOUTH)
+
+        val popup = JBPopupFactory.getInstance()
+            .createComponentPopupBuilder(panel, subPathField)
             .setTitle(message("filter.path.popup.title"))
             .setFocusable(true)
             .setRequestFocus(true)
             .createPopup()
 
-        subPathField.addActionListener {
+        fun applyAndClose() {
             updateFilter(currentFilter.copy(pathFilter = subPathField.text.trim()))
             popup.cancel()
         }
 
-        wcList.addMouseListener(object : MouseAdapter() {
-            override fun mouseClicked(e: MouseEvent) {
-                val selected = wcList.selectedValue ?: return
-                if (e.clickCount >= 1) {
-                    popup.cancel()
-                    onWorkingCopySelected(selected)
-                }
-            }
-        })
+        applyBtn.addActionListener { applyAndClose() }
+        clearBtn.addActionListener {
+            updateFilter(currentFilter.copy(pathFilter = ""))
+            popup.cancel()
+        }
+        subPathField.addActionListener { applyAndClose() }
 
         popup.show(RelativePoint.getSouthWestOf(pathPill))
+        SwingUtilities.invokeLater {
+            subPathField.requestFocusInWindow()
+            subPathField.selectAll()
+        }
     }
 
     private fun createInlineToggle(label: String, tooltip: String, onToggle: (Boolean) -> Unit): InlineToggleLabel {

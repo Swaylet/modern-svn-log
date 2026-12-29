@@ -16,7 +16,11 @@ class ShowInModernSvnLogAction : AnAction() {
     override fun update(e: AnActionEvent) {
         val project = e.project
         val file = e.getData(CommonDataKeys.VIRTUAL_FILE)
-        e.presentation.isEnabledAndVisible = (project != null && file != null)
+        val inSvnWc = project != null &&
+            file != null &&
+            file.isInLocalFileSystem &&
+            SvnWorkingCopyDetector.findWorkingCopyForFile(project, file) != null
+        e.presentation.isEnabledAndVisible = inSvnWc
     }
 
     override fun actionPerformed(e: AnActionEvent) {
