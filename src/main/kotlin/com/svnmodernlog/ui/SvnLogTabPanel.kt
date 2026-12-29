@@ -330,7 +330,7 @@ class SvnLogTabPanel(
 
         // 1. Prefer the working copy owning the currently open editor file
         val selectedFile = runCatching {
-            FileEditorManager.getInstance(project).selectedFiles.firstOrNull()
+            project.getService(FileEditorManager::class.java)?.selectedFiles?.firstOrNull()
         }.getOrNull()
         if (selectedFile != null) {
             val owner = SvnWorkingCopyDetector.findWorkingCopyForFile(project, selectedFile)?.first
