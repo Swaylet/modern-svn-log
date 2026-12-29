@@ -1,0 +1,50 @@
+<idea-plugin>
+    <id>io.github.swaylet.modernsvnlog</id>
+    <name>Modern SVN Log</name>
+    <vendor email="287941027+Swaylet@users.noreply.github.com" url="https://github.com/Swaylet/modern-svn-log">Swaylet</vendor>
+    <description><![CDATA[
+        <p>A modern, Git-Log-style Subversion (SVN) history viewer for JetBrains IDEs.</p>
+        <ul>
+            <li>Instant local-cached filtering by text, regex, revision, branch, author, date, and path</li>
+            <li>Visual timeline graph with merge/tag badges and search highlighting</li>
+            <li>Auto-discovery of nested multi-module SVN working copies</li>
+            <li>Compact changed-files tree, native Diff viewer, and Compare Two Revisions</li>
+            <li>Precise single-file history and multi-tab support with English &amp; Chinese UI</li>
+        </ul>
+    ]]></description>
+
+    <depends>com.intellij.modules.platform</depends>
+
+    <resource-bundle>messages.ModernSvnLogBundle</resource-bundle>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <toolWindow
+            id="SVN Log"
+            anchor="bottom"
+            canCloseContents="true"
+            icon="AllIcons.Vcs.History"
+            factoryClass="com.svnmodernlog.ui.SvnLogToolWindowFactory"/>
+
+        <applicationService
+            serviceImplementation="com.svnmodernlog.settings.SvnLogSettings"/>
+
+        <applicationConfigurable
+            parentId="tools"
+            instance="com.svnmodernlog.settings.SvnLogConfigurable"
+            id="io.github.swaylet.modernsvnlog.settings"
+            displayName="Modern SVN Log"/>
+    </extensions>
+
+    <actions>
+        <action
+            id="ModernSvnLog.ShowHistoryForPath"
+            class="com.svnmodernlog.actions.ShowInModernSvnLogAction"
+            text="Show in Modern SVN Log"
+            description="Open Modern SVN Log filtered to the selected directory or file"
+            icon="AllIcons.Vcs.History">
+            <add-to-group group-id="ProjectViewPopupMenu" anchor="last"/>
+            <add-to-group group-id="EditorPopupMenu" anchor="last"/>
+            <add-to-group group-id="EditorTabPopupMenu" anchor="last"/>
+        </action>
+    </actions>
+</idea-plugin>
