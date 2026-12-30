@@ -9,7 +9,7 @@ plugins {
 }
 
 group = "io.github.swaylet"
-version = "1.0.0"
+version = "1.0.1"
 
 repositories {
     mavenCentral()
@@ -55,6 +55,10 @@ intellijPlatform {
             <p><i>Requires a command-line <code>svn</code> client installed on your system (e.g. TortoiseSVN with command line client tools, Homebrew subversion, or system package).</i></p>
         """.trimIndent()
         changeNotes = """
+            <h3>1.0.1</h3>
+            <ul>
+                <li>Fixed HTML entity rendering in plugin description and change notes inside IntelliJ IDEA Plugin Manager.</li>
+            </ul>
             <h3>1.0.0</h3>
             <ul>
                 <li>Initial JetBrains Marketplace release supporting IntelliJ Platform 2024.3+.</li>
